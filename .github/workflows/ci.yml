@@ -1,10 +1,15 @@
 # Automated checks, run by GitHub on every push and pull request.
 #
 #  * macOS:   compiles the Swift audio-capture helper, runs the Python tests,
-#             transcribes a sentence spoken by the Mac's own `say` voice, and
-#             builds VoiceToWord.app (downloadable from the run's "Artifacts").
-#  * Windows: runs the Python tests and a transcription check.
+#             has the Mac's own `say` voice read a sentence and checks the app
+#             transcribes it, then builds VoiceToWord.app (downloadable from
+#             the run's "Artifacts" section).
+#  * Windows: runs the Python tests and the same check with the Windows
+#             text-to-speech voice.
 #  * Linux:   runs the Python tests.
+#
+# Real recording of the computer's audio can't be tested here: test machines
+# have no speakers, and macOS Screen Recording permission can't be granted.
 name: CI
 
 on:
@@ -12,17 +17,101 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The sentence both computer voices read, and what the transcript must contain.
+env:
+  SENTENCE: "Saint John the Baptist the second, by Kehinde Wiley, is in the collection of the Nasher Museum of Art."
+  WORDS: "Kehinde Wiley, Nasher"
+
 jobs:
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Compile the audio-capture helper
         run: mac/build_helper.sh
-      - name: Helper runs (permission can't be granted on a test machine)
+
+      - name: Helper runs (exit 0 = allowed, 3 = permission needed)
         run: |
           set +e
+          file mac/build/syscap
           mac/build/syscap --help
           mac/build/syscap --check; code=$?
-          echo "--check exit code: $code (0 = allowed, 3 = permission needed)"
+          echo "--check exit code: $code"
           [ "$code" = 0 ] || [ "$code" = 3 ]
+
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: The app finds the helper and offers "All system audio"
+        run: |
+          python - <<'PY'
+          import voice_to_word as v
+          print("helper:", v.find_mac_helper())
+          assert v.find_mac_helper(), "helper not found"
+          assert v.live_capture_problem("loopback") is None
+          devices, idx = v.list_devices("loopback")
+          print(devices)
+          assert devices[idx]["name"] == "All system audio"
+          print("data folder:", v.data_dir())
+          PY
+
+      - name: Transcribe the Mac's own voice
+        run: |
+          say -o spoken.wav --data-format=LEI16@22050 "$SENTENCE"
+          python tests/transcribe_check.py spoken.wav "Kehinde Wiley" "Nasher Museum" --words "$WORDS"
+
+      - name: Build VoiceToWord.app
+        run: |
+          ./build_mac.sh
+          ls -la dist/VoiceToWord.app/Contents/Frameworks/syscap
+          dist/VoiceToWord.app/Contents/Frameworks/syscap --help
+          codesign --verify --deep --verbose=2 dist/VoiceToWord.app
+          ditto -c -k --keepParent dist/VoiceToWord.app VoiceToWord-mac-$(uname -m).zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceToWord-mac
+          path: VoiceToWord-mac-*.zip
+          retention-days: 30
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Transcribe the Windows text-to-speech voice
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $s.SetOutputToWaveFile("$PWD\spoken.wav")
+          $s.Speak($env:SENTENCE)
+          $s.Dispose()
+          python tests/transcribe_check.py spoken.wav "Kehinde Wiley" "Nasher Museum" --words "$env:WORDS"
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install packages
+        run: |
+          sudo apt-get update && sudo apt-get install -y libportaudio2
+          pip install -r requirements.txt
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v

@@ -1,11 +1,11 @@
-# Python environments created by run.bat / build_exe.bat
+# Python environments created by run.bat / build_exe.bat / run.command / build_mac.sh
 .venv/
 .build-venv/
 
 # Downloaded Whisper speech models (large; re-downloaded automatically)
 models/
 
-# PyInstaller build output
+# Build output (PyInstaller, and mac/build for the syscap helper)
 build/
 dist/
 *.spec
@@ -20,3 +20,6 @@ __pycache__/
 
 # Saved "Words to expect" list
 words.txt
+
+# macOS folder settings
+.DS_Store

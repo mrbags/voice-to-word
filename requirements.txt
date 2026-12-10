@@ -1,6 +1,7 @@
 # Python packages the app needs. Install with:  pip install -r requirements.txt
 
-# Whisper speech recognition, optimised to run fast on an ordinary CPU.
+# Whisper speech recognition, optimised to run fast on an ordinary CPU
+# (including Apple Silicon Macs).
 faster-whisper>=1.1.0,<2
 
 # Creates the Word (.docx) transcript.
@@ -13,6 +14,10 @@ numpy>=1.24
 # PyAV 16 removed an option that faster-whisper 1.x still passes.
 av>=14,<16
 
-# Windows-only: records what the speakers are playing ("loopback") and from
-# microphones. Skipped automatically on other operating systems.
+# Windows only: records what the speakers are playing ("loopback") and from
+# microphones.
 PyAudioWPatch>=0.2.12; sys_platform == "win32"
+
+# macOS and Linux: records from microphones. (On macOS, recording what the
+# computer plays uses the separate syscap helper in the mac folder instead.)
+sounddevice>=0.4.6; sys_platform != "win32"

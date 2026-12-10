@@ -2,35 +2,46 @@
 Voice-to-Word Transcriber
 =========================
 
-A small Windows desktop app that listens to a computer voice (text-to-speech,
-a screen reader, narration in a video, ...) and types what it says into a
-Microsoft Word (.docx) document. Everything runs offline on your own PC.
+A small desktop app for Windows and macOS that listens to a computer voice
+(text-to-speech, a screen reader, narration in a video, ...) and types what it
+says into a Microsoft Word (.docx) document. Everything runs offline on your
+own computer.
 
 Where the audio can come from
 -----------------------------
-  * This computer's audio - whatever is playing through the speakers or
-                            headphones. Uses Windows "WASAPI loopback", so no
-                            extra drivers or "Stereo Mix" are needed.
+  * This computer's audio - whatever the computer is playing.
+        Windows: "WASAPI loopback" records what the speakers or headphones
+                 play, with no extra drivers or "Stereo Mix" needed.
+        macOS:   a small Swift helper (mac/syscap.swift) records system audio
+                 with Apple's ScreenCaptureKit, either from every app or from
+                 just one app (e.g. only Safari). Needs Screen Recording
+                 permission. The approach follows FluidVoice by Altic.
   * Microphone            - a voice playing on another device in the room.
   * Audio file            - a saved recording (mp3, wav, m4a, mp4, ...).
 
 How it works, in one paragraph
 ------------------------------
-For live audio, small chunks of sound arrive from Windows about 20 times a
-second. A "Segmenter" watches how loud each chunk is and cuts the stream into
+For live audio, small chunks of sound arrive from the sound system about 20
+times a second. A "Segmenter" watches how loud each chunk is and cuts the stream into
 utterances wherever the voice pauses. Each utterance is handed to a background
 thread that runs OpenAI's Whisper speech-recognition model (through the
 faster-whisper library) and turns it into text. The text is shown in the
 window and appended to the Word document, which is saved after every
-utterance so nothing is lost if the app or PC stops unexpectedly. Audio files
+utterance so nothing is lost if the app or computer stops unexpectedly. Audio files
 skip the Segmenter: Whisper reads the whole file and returns its sentences.
 
 Whisper spells unfamiliar names the way they sound ("Kehind Wiley"). The
 optional "Words to expect" box lets the user list names and terms in advance;
 they are passed to Whisper as hints so it spells them correctly.
 
-Author: Danny M. Byers, Native Thought (https://www.nativethought.com)
-License: MIT (see the LICENSE file)
+Copyright (C) 2026 Danny M. Byers, Native Thought (https://www.nativethought.com)
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See the LICENSE file for details.
 
 Code layout (top to bottom)
 ---------------------------
@@ -39,8 +50,11 @@ Code layout (top to bottom)
   3. DocWriter      - builds and saves the Word document
   4. Audio helpers  - convert raw audio into the format Whisper expects
   5. Segmenter      - splits live audio into utterances at pauses
-  6. AudioCapture   - reads audio from a Windows sound device
-  7. list_devices   - finds the speakers and microphones on this PC
+  6. Live capture   - reads audio from the sound system:
+                        WindowsCapture     (Windows speakers and microphones)
+                        MacSystemCapture   (macOS system audio, via syscap)
+                        SoundDeviceCapture (microphones on macOS and Linux)
+  7. list_devices   - finds what can be captured on this computer
   8. App            - the window (Tkinter GUI) and the worker threads
   9. main()         - program entry point
 
@@ -58,14 +72,17 @@ message on a queue, and the main thread drains that queue every 100 ms.
 
 # Python standard library
 import os                 # file paths and folders
-import sys                # detecting Windows / a packaged .exe
+import sys                # detecting the operating system / a packaged app
+import json               # reading the macOS helper's list of apps
+import subprocess         # starting the macOS helper; opening documents on macOS
 import queue              # thread-safe queues for passing work between threads
 import threading          # running audio capture and transcription off the GUI thread
+import time               # waiting for the macOS helper to start
 import datetime           # dates for file names and the document subtitle
 import traceback          # printing full error details to the console
 from collections import deque   # fixed-size buffer for the "pre-roll" audio
 
-# Tkinter: the GUI toolkit that ships with Python on Windows
+# Tkinter: the GUI toolkit that ships with Python
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 
@@ -74,14 +91,24 @@ import numpy as np                 # fast maths on arrays of audio samples
 from docx import Document          # python-docx: creates .docx files
 from docx.shared import Pt         # font sizes in points
 
+# Which operating system we're on. Each live-capture method below only works
+# on one of them.
+IS_WINDOWS = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+
 # PyAudioWPatch is a Windows-only fork of PyAudio that adds "loopback"
-# recording, i.e. capturing what the speakers are playing. On other systems it
-# is not installed; we set it to None so the rest of the app (audio-file mode)
-# still works and the live options simply explain what's missing.
+# recording, i.e. capturing what the speakers are playing.
+# sounddevice is used for microphones on macOS and Linux.
+# Either may be missing; we set it to None so the rest of the app (audio-file
+# mode, at least) still works and the live options explain what's missing.
 try:
     import pyaudiowpatch as pyaudio
 except ImportError:
     pyaudio = None
+try:
+    import sounddevice
+except (ImportError, OSError):   # OSError: the PortAudio library isn't installed
+    sounddevice = None
 
 # The name shown in the title bar and in pop-up dialogs.
 APP_NAME = "Voice-to-Word Transcriber"
@@ -109,8 +136,14 @@ MODEL_NOTES = {
 PARAGRAPH_GAP_S = 2.0
 
 # The "Words to expect" list is remembered between runs in this small text
-# file, stored beside the app (see app_dir()).
+# file, stored in the app's data folder (see data_dir()).
 WORDS_FILE_NAME = "words.txt"
+
+# Font for the live transcript: each system's standard interface font.
+TRANSCRIPT_FONT = ("Segoe UI", 10) if IS_WINDOWS else ("Helvetica Neue", 13) if IS_MAC else ("DejaVu Sans", 10)
+
+# Name of the macOS system-audio helper program (built from mac/syscap.swift).
+MAC_HELPER_NAME = "syscap"
 
 
 # --------------------------------------------------------------------------- #
@@ -128,6 +161,54 @@ def app_dir():
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.abspath(__file__))
+
+
+def data_dir():
+    """Return the folder for the app's own data: downloaded speech models
+    and the saved "Words to expect" list.
+
+    Windows: beside the app, so the models travel with it (as before).
+    macOS:   ~/Library/Application Support/Voice-to-Word, because a Mac app
+             must not write inside its own .app bundle (that would break its
+             code signature), and that bundle may be in the read-only
+             /Applications folder.
+    """
+    if IS_MAC:
+        path = os.path.join(os.path.expanduser("~"), "Library", "Application Support",
+                            "Voice-to-Word")
+        os.makedirs(path, exist_ok=True)
+        return path
+    return app_dir()
+
+
+def find_mac_helper():
+    """Return the path of the macOS audio-capture helper, or None.
+
+    Looked for, in order:
+      * inside the packaged VoiceToWord.app (PyInstaller unpacks bundled
+        files into sys._MEIPASS),
+      * beside the app or script,
+      * mac/build/syscap, where mac/build_helper.sh puts it.
+    """
+    candidates = []
+    if hasattr(sys, "_MEIPASS"):
+        candidates.append(os.path.join(sys._MEIPASS, MAC_HELPER_NAME))
+    candidates.append(os.path.join(app_dir(), MAC_HELPER_NAME))
+    candidates.append(os.path.join(app_dir(), "mac", "build", MAC_HELPER_NAME))
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def open_with_default_app(path):
+    """Open a file in its default program (Word, Pages, ...)."""
+    if IS_WINDOWS:
+        os.startfile(path)
+    elif IS_MAC:
+        subprocess.run(["open", path], check=False)
+    else:
+        subprocess.run(["xdg-open", path], check=False)
 
 
 def default_output_folder():
@@ -218,7 +299,7 @@ class DocWriter:
 
     def save(self):
         """Write the document to disk. Returns False instead of crashing when
-        Windows refuses because the file is open in another program."""
+        the system refuses because the file is open in another program."""
         try:
             self.doc.save(self.path)
             return True
@@ -339,7 +420,7 @@ class Segmenter:
     def feed_silence(self, seconds):
         """Account for time when the sound device sent nothing at all.
 
-        Windows loopback sends no data while the computer is completely
+        Windows loopback (and sometimes macOS) sends no data while the computer is completely
         silent. Without this, a pause at the end of a sentence would never be
         "heard" and the last utterance would wait forever. During speech we
         feed real zero-valued samples so the pause logic runs; otherwise we
@@ -441,12 +522,20 @@ class Segmenter:
 
 
 # --------------------------------------------------------------------------- #
-#  6. AudioCapture - reads audio from a Windows sound device
+#  6. Live capture - reads audio from the sound system
 # --------------------------------------------------------------------------- #
+#
+# There is one capture class per way of getting audio. They all behave the
+# same, so the rest of the app doesn't care which one it is using:
+#
+#   * they start recording as soon as they're created,
+#   * they put raw 16-bit audio (as bytes) on the queue they're given,
+#   * .rate and .channels describe that audio,
+#   * .stop() stops recording and releases the device.
 
-class AudioCapture:
-    """Opens a WASAPI sound device (a speaker's loopback or a microphone) and
-    streams raw 16-bit audio into a queue.
+class WindowsCapture:
+    """Opens a WASAPI sound device on Windows (a speaker's loopback or a
+    microphone) and streams raw 16-bit audio into a queue.
 
     PyAudio calls our `callback` from its own internal thread every 50 ms with
     a new chunk of audio. The callback must return quickly, so it only puts
@@ -486,22 +575,187 @@ class AudioCapture:
                 pass
 
 
+class MacSystemCapture:
+    """Records what the Mac is playing, using the syscap helper program.
+
+    Python can't easily call Apple's ScreenCaptureKit directly, so we start
+    the small Swift helper (mac/syscap.swift) as a separate process. It writes
+    48 kHz mono 16-bit audio to its standard output, which a reader thread
+    here copies onto the queue. Status and error messages arrive on its
+    standard error; "READY 48000 1" means audio is flowing.
+    """
+
+    rate = 48000
+    channels = 1
+    CHUNK_BYTES = 4800        # 50 ms of 48 kHz 16-bit mono audio
+    STARTUP_TIMEOUT_S = 15    # first run may wait while macOS asks for permission
+
+    def __init__(self, device_info, out_q):
+        """device_info - an entry from list_devices("loopback"); its
+                      "bundle_id" is None for all system audio, or one app's
+                      ID (e.g. com.apple.Safari) to record only that app.
+        out_q       - queue that receives raw audio byte strings"""
+        helper = find_mac_helper()
+        if helper is None:
+            raise RuntimeError("The macOS audio helper (syscap) is missing. "
+                               "Run mac/build_helper.sh, or use the VoiceToWord app.")
+        cmd = [helper]
+        if device_info.get("bundle_id"):
+            cmd += ["--app", device_info["bundle_id"]]
+
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     stdin=subprocess.DEVNULL)
+        self._ready = threading.Event()   # set when the helper prints READY
+        self._errors = []                 # other lines it printed (error messages)
+
+        def read_audio():
+            # Copy audio from the helper to the queue until it stops.
+            try:
+                while True:
+                    data = self.proc.stdout.read(self.CHUNK_BYTES)
+                    if not data:
+                        break
+                    out_q.put(data)
+            except (OSError, ValueError):   # pipe closed by stop()
+                pass
+
+        def read_messages():
+            try:
+                for raw in self.proc.stderr:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if line.startswith("READY"):
+                        self._ready.set()
+                    elif line:
+                        self._errors.append(line)
+            except (OSError, ValueError):
+                pass
+
+        self._threads = [threading.Thread(target=read_audio, daemon=True),
+                         threading.Thread(target=read_messages, daemon=True)]
+        for t in self._threads:
+            t.start()
+
+        # Wait until audio flows, the helper fails, or we give up. Note that
+        # macOS only delivers audio while something is playing, so READY can
+        # be slow; a helper that is still running after the timeout is fine.
+        deadline = time.time() + self.STARTUP_TIMEOUT_S
+        while time.time() < deadline and not self._ready.is_set():
+            if self.proc.poll() is not None:   # helper has exited: failure
+                self._close_pipes()            # also waits for its error message
+                raise RuntimeError(" ".join(self._errors)
+                                   or f"The audio helper stopped (code {self.proc.returncode}).")
+            time.sleep(0.05)
+
+    def error(self):
+        """If the helper has stopped on its own, return why; otherwise None."""
+        if self.proc.poll() is None:
+            return None
+        self._threads[1].join(timeout=1)   # make sure its last message has been read
+        return " ".join(self._errors) or f"The audio helper stopped (code {self.proc.returncode})."
+
+    def stop(self):
+        """Ask the helper to stop (SIGTERM), and make sure it has gone."""
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self._close_pipes()
+
+    def _close_pipes(self):
+        """After the helper has exited: let the reader threads finish
+        reading what it wrote, then close our ends of its pipes."""
+        for t in self._threads:
+            t.join(timeout=2)
+        for pipe in (self.proc.stdout, self.proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+class SoundDeviceCapture:
+    """Records a microphone on macOS or Linux using the sounddevice library
+    (PortAudio). Works the same way as WindowsCapture: a callback puts each
+    chunk of 16-bit audio on the queue."""
+
+    def __init__(self, device_info, out_q):
+        self.rate = int(device_info["default_samplerate"])
+        self.channels = 1   # mono is all speech recognition needs
+
+        def callback(indata, frames, time_info, status):
+            out_q.put(bytes(indata))
+
+        self.stream = sounddevice.RawInputStream(
+            device=device_info["index"], samplerate=self.rate, channels=self.channels,
+            dtype="int16", blocksize=int(self.rate * 0.05), callback=callback)
+        self.stream.start()
+
+    def stop(self):
+        try:
+            self.stream.stop()
+            self.stream.close()
+        except Exception:
+            pass
+
+
+def make_capture(device_info, out_q):
+    """Create the right capture object for a device from list_devices()."""
+    backend = device_info["backend"]
+    if backend == "wasapi":
+        return WindowsCapture(device_info, out_q)
+    if backend == "mac-system":
+        return MacSystemCapture(device_info, out_q)
+    return SoundDeviceCapture(device_info, out_q)
+
+
 # --------------------------------------------------------------------------- #
-#  7. list_devices - finds the speakers and microphones on this PC
+#  7. list_devices - finds what can be captured on this computer
 # --------------------------------------------------------------------------- #
+
+def live_capture_problem(kind):
+    """Return a short explanation if live capture of this kind can't work on
+    this computer (a missing package or helper), or None if it should work.
+
+    kind - "loopback" (this computer's audio) or "mic" (microphone)."""
+    if IS_WINDOWS:
+        if pyaudio is None:
+            return "Live listening needs the PyAudioWPatch package (pip install -r requirements.txt)."
+        return None
+    if kind == "loopback":
+        if not IS_MAC:
+            return "Recording this computer's audio works on Windows and macOS only."
+        if find_mac_helper() is None:
+            return "The macOS audio helper is missing: run mac/build_helper.sh first."
+        return None
+    if sounddevice is None:
+        return "Microphone recording needs the sounddevice package (pip install -r requirements.txt)."
+    return None
+
 
 def list_devices(kind):
-    """List the sound devices available for live capture.
+    """List what can be captured live.
 
-    kind - "loopback" for speakers/headphones (records what they play),
-           "mic" for microphones.
+    kind - "loopback" for this computer's audio, "mic" for microphones.
 
-    Returns (devices, default_index): the list of PyAudio device
-    dictionaries, and the position in that list of the Windows default
-    device so it can be pre-selected (-1 if there are no devices).
+    Returns (devices, default_index). Each device is a dictionary with at
+    least "name" (shown in the drop-down) and "backend" (which capture class
+    to use, see make_capture). default_index is the position of the
+    system's default device so it can be pre-selected (-1 if none).
     """
-    if pyaudio is None:
+    if live_capture_problem(kind):
         return [], -1
+    if IS_WINDOWS:
+        return _list_windows_devices(kind)
+    if kind == "loopback":
+        return _list_mac_sources()
+    return _list_sounddevice_mics()
+
+
+def _list_windows_devices(kind):
+    """Windows speakers (loopback) or microphones, via PyAudioWPatch."""
     pa = pyaudio.PyAudio()
     try:
         if kind == "loopback":
@@ -527,6 +781,11 @@ def list_devices(kind):
             except Exception:
                 default = None
 
+        for d in devices:
+            d["backend"] = "wasapi"
+            # Hide the technical " [Loopback]" suffix from device names.
+            d["name"] = d["name"].replace(" [Loopback]", "")
+
         # Find the default device's position in our list (fall back to the first).
         idx = 0 if devices else -1
         if default is not None:
@@ -537,6 +796,48 @@ def list_devices(kind):
         return devices, idx
     finally:
         pa.terminate()
+
+
+def _list_mac_sources():
+    """macOS: "All system audio" first, then each running app, so the user
+    can record just one app (for example only the browser that's reading
+    aloud, ignoring notification sounds from everything else).
+
+    The list comes from the helper (`syscap --list-apps`). If that fails
+    (usually because Screen Recording permission hasn't been given yet),
+    "All system audio" is still offered; pressing Start then shows the
+    helper's explanation of how to give permission.
+    """
+    devices = [{"name": "All system audio", "backend": "mac-system", "bundle_id": None}]
+    try:
+        out = subprocess.run([find_mac_helper(), "--list-apps"], capture_output=True,
+                             text=True, timeout=10)
+        if out.returncode == 0:
+            for app in json.loads(out.stdout or "[]"):
+                devices.append({"name": f"Only {app['name']}", "backend": "mac-system",
+                                "bundle_id": app["bundle_id"]})
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return devices, 0
+
+
+def _list_sounddevice_mics():
+    """macOS / Linux microphones, via sounddevice."""
+    devices = []
+    default_idx = -1
+    try:
+        default_input = sounddevice.default.device[0]
+    except Exception:
+        default_input = None
+    for i, d in enumerate(sounddevice.query_devices()):
+        if d["max_input_channels"] > 0:
+            if i == default_input:
+                default_idx = len(devices)
+            devices.append({"name": d["name"], "backend": "sounddevice", "index": i,
+                            "default_samplerate": d["default_samplerate"]})
+    if devices and default_idx < 0:
+        default_idx = 0
+    return devices, default_idx
 
 
 # --------------------------------------------------------------------------- #
@@ -573,7 +874,7 @@ class App:
         self.last_path = None                # last saved document, for "Open document"
         self.devices = []                    # devices shown in the drop-down
         self.user_chose_path = False         # did the user pick the save path by hand?
-        self.words_path = os.path.join(app_dir(), WORDS_FILE_NAME)
+        self.words_path = os.path.join(data_dir(), WORDS_FILE_NAME)
         # Settings copied when Start is pressed, for the worker threads (see _start).
         self.session_model = None
         self.session_timestamps = False
@@ -663,7 +964,7 @@ class App:
         self.open_btn.pack(side="right", padx=8)
 
         # Row 7: live transcript (read-only; we unlock it briefly to add text)
-        self.text = scrolledtext.ScrolledText(frm, wrap="word", height=16, font=("Segoe UI", 10))
+        self.text = scrolledtext.ScrolledText(frm, wrap="word", height=16, font=TRANSCRIPT_FONT)
         self.text.grid(row=7, column=0, columnspan=3, sticky="nsew", padx=8, pady=(6, 4))
         self.text.configure(state="disabled")
         frm.rowconfigure(7, weight=1)   # the transcript box grows with the window
@@ -734,7 +1035,11 @@ class App:
         else:
             self.file_entry.grid_remove()
             self.browse_btn.grid_remove()
-            self.dev_label.configure(text="Speakers:" if mode == "loopback" else "Microphone:")
+            if mode == "loopback":
+                # On a Mac the choice is "all audio or one app", not a speaker.
+                self.dev_label.configure(text="Record:" if IS_MAC else "Speakers:")
+            else:
+                self.dev_label.configure(text="Microphone:")
             self.device_combo.grid()
             self.refresh_btn.grid()
             self.start_btn.configure(text="▶  Start listening")
@@ -744,18 +1049,20 @@ class App:
         """Fill the device drop-down for the current source (also used by the
         Refresh button, e.g. after plugging in headphones)."""
         mode = self.source.get()
-        if pyaudio is None:
-            self.device_combo["values"] = ["(live audio needs Windows + PyAudioWPatch)"]
+        problem = live_capture_problem(mode)
+        if problem:
+            # Explain in the drop-down and status line why nothing is listed.
+            self.device_combo["values"] = ["(not available on this computer)"]
             self.device_combo.current(0)
             self.devices = []
+            self._status(problem)
             return
         try:
             self.devices, idx = list_devices(mode)
         except Exception as e:
             self.devices, idx = [], -1
             self._status(f"Couldn't list audio devices: {e}")
-        # Hide the technical " [Loopback]" suffix from device names.
-        names = [d["name"].replace(" [Loopback]", "") for d in self.devices]
+        names = [d["name"] for d in self.devices]
         self.device_combo["values"] = names or ["(no devices found)"]
         self.device_combo.current(idx if idx >= 0 else 0)
 
@@ -846,7 +1153,7 @@ class App:
             # Imported here rather than at the top because it's slow to import,
             # and this way the window appears instantly at start-up.
             from faster_whisper import WhisperModel
-            models_dir = os.path.join(app_dir(), "models")
+            models_dir = os.path.join(data_dir(), "models")
             os.makedirs(models_dir, exist_ok=True)
             # Leave one CPU core free so the window and audio stay responsive.
             threads = max(1, (os.cpu_count() or 4) - 1)
@@ -890,9 +1197,9 @@ class App:
             target = self._file_worker
             args = (path, out)
         else:
-            if pyaudio is None:
-                messagebox.showerror(APP_NAME, "Live listening needs Windows with the "
-                                               "PyAudioWPatch package installed.")
+            problem = live_capture_problem(mode)
+            if problem:
+                messagebox.showerror(APP_NAME, problem)
                 return
             i = self.device_combo.current()
             if not self.devices or i < 0 or i >= len(self.devices):
@@ -1052,18 +1359,29 @@ class App:
         tthread.start()
 
         # Open the sound device and start segmenting what it hears.
-        capture = AudioCapture(device, audio_q)
+        try:
+            capture = make_capture(device, audio_q)
+        except Exception:
+            # Couldn't open the device or start the macOS helper: tell the
+            # transcriber thread to finish, then report the error.
+            seg_q.put(None)
+            tthread.join()
+            raise
         seg = Segmenter(capture.rate, on_segment)
-        name = device["name"].replace(" [Loopback]", "")
-        self.post(self._status, f"Listening to {name}… Saving to {out_path}")
+        self.post(self._status, f"Listening to {device['name']}… Saving to {out_path}")
         try:
             while not self.stop_event.is_set():
                 try:
                     raw = audio_q.get(timeout=0.25)
                 except queue.Empty:
                     # No audio for 0.25 s: the computer is silent (see
-                    # Segmenter.feed_silence for why this matters).
+                    # Segmenter.feed_silence for why this matters)...
                     seg.feed_silence(0.25)
+                    # ...or the capture has failed (e.g. the macOS helper
+                    # stopped because permission was withdrawn).
+                    problem = capture.error() if hasattr(capture, "error") else None
+                    if problem:
+                        raise RuntimeError(problem)
                     continue
                 seg.feed(to_mono_float(raw, capture.channels))
         finally:
@@ -1127,8 +1445,8 @@ class App:
         path = self.last_path
         if path and os.path.exists(path):
             try:
-                os.startfile(path)   # Windows-only: open with the default app
-            except AttributeError:   # not on Windows: just show where it is
+                open_with_default_app(path)
+            except Exception:        # no default app: just show where it is
                 messagebox.showinfo(APP_NAME, f"Saved to:\n{path}")
         else:
             messagebox.showinfo(APP_NAME, "No document yet.")
@@ -1151,7 +1469,7 @@ class App:
 
 def main():
     """Create the window and run the app until it is closed."""
-    if sys.platform == "win32":
+    if IS_WINDOWS:
         # Tell Windows we handle high-DPI screens ourselves, so text is crisp
         # instead of blurry on scaled displays.
         try:
@@ -1160,9 +1478,9 @@ def main():
         except Exception:
             pass
     root = tk.Tk()
-    # Use the native Windows look where available.
+    # Use the native look: "vista" on Windows, "aqua" on macOS.
     try:
-        ttk.Style().theme_use("vista" if sys.platform == "win32" else "clam")
+        ttk.Style().theme_use("vista" if IS_WINDOWS else "aqua" if IS_MAC else "clam")
     except tk.TclError:
         pass
     App(root)
