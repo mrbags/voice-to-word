@@ -1,9 +1,18 @@
 """
-End-to-end check: open the real app window, transcribe an audio file in
-"Audio file" mode, and check the Word document contains the expected words.
+End-to-end check: open the real app window, transcribe some speech, and check
+the Word document contains the expected words.
 
-Usage:
-    python tests/transcribe_check.py AUDIO_FILE "EXPECTED PHRASE" [...] [--words "A, B"] [--model base.en]
+Two modes:
+
+  File mode - transcribe an audio file in "Audio file" mode:
+    python tests/transcribe_check.py AUDIO_FILE "EXPECTED PHRASE" [...]
+
+  Live mode - record "This computer's audio" while a command speaks aloud
+  (for example the Mac's `say`), exactly as a person would use the app:
+    python tests/transcribe_check.py --live "say Hello there" "EXPECTED PHRASE" [...]
+        [--device "All system audio"]
+
+Options for both: [--words "A, B"] [--model base.en]
 
 Exits with code 0 if every expected phrase is found (ignoring case), 1 if not.
 The automated checks on GitHub use it with a sentence spoken by the Mac's own
@@ -14,6 +23,7 @@ Note: the first run downloads the chosen speech model (base.en is ~75 MB).
 
 import argparse
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -26,7 +36,11 @@ from docx import Document  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("audio")
+    ap.add_argument("audio", help="audio file, or with --live the command that speaks")
+    ap.add_argument("--live", action="store_true",
+                    help="record this computer's audio while running the command")
+    ap.add_argument("--device", default=None,
+                    help="with --live: which entry of the device list to record (default: the pre-selected one)")
     ap.add_argument("expected", nargs="+")
     ap.add_argument("--words", default="")
     ap.add_argument("--model", default="base.en")
@@ -42,20 +56,52 @@ def main():
     app = v.App(root)
     root.update()
 
+    def pump(seconds):
+        """Keep the window responsive for a while."""
+        end = time.time() + seconds
+        while time.time() < end:
+            root.update()
+            time.sleep(0.05)
+
     # Fill in the window exactly as a person would, then press Start.
-    app.source.set("file")
-    app._on_source_change()
-    app.file_var.set(os.path.abspath(args.audio))
+    if args.live:
+        app.source.set("loopback")
+        app._on_source_change()
+        print("Devices offered:", [d["name"] for d in app.devices])
+        if args.device:
+            names = [d["name"] for d in app.devices]
+            if args.device not in names:
+                print(f"FAIL: '{args.device}' is not offered")
+                return 1
+            app.device_combo.current(names.index(args.device))
+        print("Recording:", app.device_combo.get())
+    else:
+        app.source.set("file")
+        app._on_source_change()
+        app.file_var.set(os.path.abspath(args.audio))
     app.out_var.set(out_path)
     app.model_var.set(args.model)
     app.words_var.set(args.words)
     app._start()
 
-    # Keep the window responsive until the transcription finishes.
     start = time.time()
+    if args.live:
+        # Wait until the app says it is listening (the model loads first),
+        # speak, give it a moment to hear the final pause, then press Stop.
+        while not app.status_var.get().startswith("Listening") and app.running \
+                and time.time() - start < args.timeout:
+            pump(0.2)
+        print("Status before speaking:", app.status_var.get())
+        if app.running:
+            speaker = subprocess.Popen(args.audio, shell=True)
+            while speaker.poll() is None:
+                pump(0.2)
+            pump(3)
+            app._stop()
+
+    # Keep the window responsive until the transcription finishes.
     while (app.running or time.time() - start < 1) and time.time() - start < args.timeout:
-        root.update()
-        time.sleep(0.05)
+        pump(0.05)
     root.update()
     status = app.status_var.get()
     root.destroy()

@@ -67,6 +67,11 @@ jobs:
           say -o spoken.wav --data-format=LEI16@22050 "$SENTENCE"
           python tests/transcribe_check.py spoken.wav "Kehinde Wiley" "Nasher Museum" --words "$WORDS"
 
+      - name: Record the Mac's audio live while it speaks
+        run: |
+          python tests/transcribe_check.py --live "say \"$SENTENCE\"" "Kehinde Wiley" "Nasher Museum" \
+            --device "All system audio" --words "$WORDS"
+
       - name: Build VoiceToWord.app
         run: |
           ./build_mac.sh
