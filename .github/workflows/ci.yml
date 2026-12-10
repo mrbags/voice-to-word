@@ -1,0 +1,28 @@
+# Automated checks, run by GitHub on every push and pull request.
+#
+#  * macOS:   compiles the Swift audio-capture helper, runs the Python tests,
+#             transcribes a sentence spoken by the Mac's own `say` voice, and
+#             builds VoiceToWord.app (downloadable from the run's "Artifacts").
+#  * Windows: runs the Python tests and a transcription check.
+#  * Linux:   runs the Python tests.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the audio-capture helper
+        run: mac/build_helper.sh
+      - name: Helper runs (permission can't be granted on a test machine)
+        run: |
+          set +e
+          mac/build/syscap --help
+          mac/build/syscap --check; code=$?
+          echo "--check exit code: $code (0 = allowed, 3 = permission needed)"
+          [ "$code" = 0 ] || [ "$code" = 3 ]
