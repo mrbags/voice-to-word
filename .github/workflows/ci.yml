@@ -59,6 +59,9 @@ jobs:
           devices, idx = v.list_devices("loopback")
           print(devices)
           assert devices[idx]["name"] == "All system audio"
+          names = [d["name"] for d in devices]
+          assert "Only Python" not in names, "the app should not list itself"
+          assert not any(n in names for n in ["Only Dock", "Only Wallpaper", "Only Control Center"])
           print("data folder:", v.data_dir())
           PY
 

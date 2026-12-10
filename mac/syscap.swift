@@ -232,19 +232,21 @@ func runListApps() async -> Never {
         logError(permissionHelp)
         exit(ExitCode.permission.rawValue)
     }
-    let ownPID = ProcessInfo.processInfo.processIdentifier
-    // Apps that have an ordinary window (layer 0). macOS's own background
-    // pieces (Dock, Control Center, Wallpaper, ...) don't, so this lets us
-    // leave them out of the list.
+    // Leave out this helper and the app that started it (Voice-to-Word
+    // itself, which appears as "Python" when run from source).
+    let hiddenPIDs: Set<pid_t> = [ProcessInfo.processInfo.processIdentifier, getppid()]
+    // Apps that have an ordinary, visible window of a real size. macOS's own
+    // background pieces (Dock, Control Center, Wallpaper, text-cursor
+    // helpers, ...) don't, so this lets us leave them out of the list.
     let withNormalWindow = Set(content.windows
-        .filter { $0.windowLayer == 0 }
+        .filter { $0.windowLayer == 0 && $0.isOnScreen && $0.frame.width >= 100 && $0.frame.height >= 100 }
         .compactMap { $0.owningApplication?.processID })
     // Keep real, named apps only: Apple's system background apps are
     // dropped, but any other app is kept even without a window (it may be
     // playing audio in the background). One entry per bundle ID, by name.
     var seen = Set<String>()
     let apps = content.applications
-        .filter { !$0.bundleIdentifier.isEmpty && !$0.applicationName.isEmpty && $0.processID != ownPID }
+        .filter { !$0.bundleIdentifier.isEmpty && !$0.applicationName.isEmpty && !hiddenPIDs.contains($0.processID) }
         .filter { withNormalWindow.contains($0.processID) || !$0.bundleIdentifier.hasPrefix("com.apple.") }
         .sorted { $0.applicationName.localizedCaseInsensitiveCompare($1.applicationName) == .orderedAscending }
         .filter { seen.insert($0.bundleIdentifier).inserted }
