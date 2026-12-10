@@ -22,8 +22,8 @@ Where the audio can come from
 How it works, in one paragraph
 ------------------------------
 For live audio, small chunks of sound arrive from the sound system about 20
-times a second. A "Segmenter" watches how loud each chunk is and cuts the stream into
-utterances wherever the voice pauses. Each utterance is handed to a background
+times a second. A "Segmenter" watches how loud each chunk is and cuts the
+stream into utterances wherever the voice pauses. Each utterance is handed to a background
 thread that runs OpenAI's Whisper speech-recognition model (through the
 faster-whisper library) and turns it into text. The text is shown in the
 window and appended to the Word document, which is saved after every
@@ -420,8 +420,8 @@ class Segmenter:
     def feed_silence(self, seconds):
         """Account for time when the sound device sent nothing at all.
 
-        Windows loopback (and sometimes macOS) sends no data while the computer is completely
-        silent. Without this, a pause at the end of a sentence would never be
+        Windows loopback (and sometimes macOS) sends no data while the
+        computer is completely silent. Without this, a pause at the end of a sentence would never be
         "heard" and the last utterance would wait forever. During speech we
         feed real zero-valued samples so the pause logic runs; otherwise we
         just advance the clock.
