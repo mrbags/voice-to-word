@@ -107,7 +107,7 @@ except ImportError:
     pyaudio = None
 try:
     import sounddevice
-except (ImportError, OSError):   # OSError: the PortAudio library isn't installed
+except Exception:   # not installed, PortAudio missing, or no sound system running
     sounddevice = None
 
 # The name shown in the title bar and in pop-up dialogs.
