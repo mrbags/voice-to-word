@@ -23,12 +23,13 @@ How it works, in one paragraph
 ------------------------------
 For live audio, small chunks of sound arrive from the sound system about 20
 times a second. A "Segmenter" watches how loud each chunk is and cuts the
-stream into utterances wherever the voice pauses. Each utterance is handed to a background
-thread that runs OpenAI's Whisper speech-recognition model (through the
-faster-whisper library) and turns it into text. The text is shown in the
-window and appended to the Word document, which is saved after every
-utterance so nothing is lost if the app or computer stops unexpectedly. Audio files
-skip the Segmenter: Whisper reads the whole file and returns its sentences.
+stream into utterances wherever the voice pauses. Each utterance is handed to
+a background thread that runs OpenAI's Whisper speech-recognition model
+(through the faster-whisper library) and turns it into text. The text is shown
+in the window and appended to the Word document, which is saved after every
+utterance so nothing is lost if the app or computer stops unexpectedly. Audio
+files skip the Segmenter: Whisper reads the whole file and returns its
+sentences.
 
 Whisper spells unfamiliar names the way they sound ("Kehind Wiley"). The
 optional "Words to expect" box lets the user list names and terms in advance;
