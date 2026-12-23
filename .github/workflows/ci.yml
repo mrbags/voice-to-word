@@ -195,7 +195,12 @@ jobs:
           # Audio stays on: "Phone audio" mode records what the emulator plays.
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
           working-directory: android
-          script: ./gradlew --no-daemon connectedDebugAndroidTest
+          # The tests run on the test build; then the release build (the one
+          # people install, shrunk by R8) is installed and opened to check it
+          # starts and shows its screen without crashing.
+          script: |
+            ./gradlew --no-daemon connectedDebugAndroidTest
+            ../.github/scripts/android_release_smoke.sh app/build/outputs/apk/release/app-release.apk
 
       - name: Show the transcripts the emulator produced
         if: always()
