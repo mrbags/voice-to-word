@@ -94,9 +94,12 @@ Java_com_nativethought_voicetoword_WhisperEngine_nativeTranscribe(
     const std::string lang = toStdString(env, language);
     const std::string promptText = toStdString(env, prompt);
 
-    // Greedy decoding: noticeably faster than beam search on a phone, and
-    // clean computer voices don't need the extra search.
-    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    // Beam search with 5 candidates, like the desktop app: it weighs several
+    // possible wordings instead of committing to one word at a time. About
+    // 40% slower than the simplest ("greedy") decoding, but more accurate on
+    // names, and still faster than real time for speech on a modern phone.
+    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
+    params.beam_search.beam_size = 5;
     params.n_threads        = threads;
     params.translate        = false;
     params.language         = lang.empty() ? "auto" : lang.c_str();

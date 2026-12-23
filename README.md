@@ -1,4 +1,4 @@
-# Voice-to-Word Transcriber (Windows and macOS)
+# Voice-to-Word Transcriber (Windows, macOS and Android)
 
 Listens to a computer voice — text-to-speech, a screen reader, narration in a video — and types what it says into a Word document. Runs fully offline after a one-time model download.
 
@@ -35,6 +35,24 @@ To make your own app instead, run `./build_mac.sh`. You'll get `dist/VoiceToWord
 - **Screen & System Audio Recording** – needed for *This computer's audio*. macOS treats recording the computer's sound like recording the screen, but Voice-to-Word only takes the audio (the picture it has to accept is 2×2 pixels and is thrown away). The first time you press Start, macOS asks; if you said no, open **System Settings → Privacy & Security → Screen & System Audio Recording**, turn on **VoiceToWord** (or **Terminal**, if you started it with `run.command`), then quit and reopen it.
 - **Microphone** – needed only for *Microphone* mode. macOS asks the first time.
 
+## Getting it on an Android phone
+Needs **Android 10 or later**.
+
+1. On your phone, open **[the latest Android release](https://github.com/mrbags/voice-to-word/releases/tag/android-latest)** and tap **VoiceToWord.apk**.
+2. Open the downloaded file. Android asks whether to allow your browser to install apps: allow it, go back, and tap **Install**. (Google Play Protect may say it doesn't recognise the app, because it isn't from the Play Store: choose **Install anyway**.)
+3. Open **Voice-to-Word**.
+
+The phone app works like the desktop one, with the same three sources:
+- **Phone audio** – records what other apps play, such as a web page read aloud. When you press Start, Android asks to share your screen: choose **Start**. Only the sound is used, never the picture. Then switch to the app that's speaking; Voice-to-Word keeps listening in the background, with a notification you can use to stop it.
+- **Microphone** – for a voice playing on another device nearby.
+- **Audio file** – pick a recording, or **Share** one to Voice-to-Word from another app.
+
+The first time you press Start, it downloads the speech model you picked (60 MB for *Balanced*; Wi-Fi recommended). Everything after that happens on the phone, offline. Transcripts are saved in **Documents/Voice-to-Word**; tap **Open** to view one in Word or Google Docs, or **Share** to send it.
+
+Limits of Phone audio: Android only lets apps record media, game and similar sounds, and apps can opt out of being recorded (some streaming and calling apps do). Phone calls are never included. If an app's voice isn't picked up, use **Microphone** mode instead.
+
+Updating: until a private signing key is set up for the project (see [android/signing/README.md](android/signing/README.md)), uninstall the old version before installing a newer one.
+
 ## The speech model
 The first time you press Start, the app downloads the speech model you picked (about 75 MB for *base.en*, 250 MB for *small.en*, 770 MB for *medium.en*). After that it works without internet. On Windows the models are kept in a `models` folder beside the app; on a Mac, in `~/Library/Application Support/Voice-to-Word`.
 
@@ -64,14 +82,15 @@ Whisper spells words it doesn't know the way they sound, so names come out as "K
   - **Segmenter** splits live audio into sentences by detecting pauses.
   - **WindowsCapture**, **MacSystemCapture** and **SoundDeviceCapture** read live audio; **list_devices** finds what can be recorded.
   - **App** is the window. Its background threads capture audio and run the Whisper model.
+- `android/` – the Android app, written in Kotlin. It uses the same pause detection, "Words to expect" hint and Word output as the desktop app, and runs Whisper on the phone through [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
 - `mac/syscap.swift` – the Mac audio-capture helper. It records system audio with Apple's ScreenCaptureKit and streams it to the app.
-- `tests/` – automated tests (`python -m unittest discover -s tests`) and an end-to-end transcription check. GitHub runs them on Windows, macOS and Linux for every change.
+- `tests/` – automated tests (`python -m unittest discover -s tests`) and an end-to-end transcription check. GitHub runs them on Windows, macOS, Linux and an Android emulator for every change.
 
 ## Author
 Created by Danny M. Byers, [Native Thought](https://www.nativethought.com).
 
 ## Credits
-The macOS audio capture follows the approach of [FluidVoice](https://github.com/altic-dev/FluidVoice) by Altic (GPLv3), which records meetings with ScreenCaptureKit. Speech recognition uses OpenAI's Whisper models (MIT) through [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT).
+The macOS audio capture follows the approach of [FluidVoice](https://github.com/altic-dev/FluidVoice) by Altic (GPLv3), which records meetings with ScreenCaptureKit. Speech recognition uses OpenAI's Whisper models (MIT) through [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT) on computers and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) on Android.
 
 ## License
 Copyright (C) 2026 Danny M. Byers, Native Thought.
