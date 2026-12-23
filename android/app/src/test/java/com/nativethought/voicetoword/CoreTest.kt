@@ -147,6 +147,34 @@ class PipelineTest {
         assertEquals("Glossary: Nasher. First sentence.", prompts[1])
     }
 
+    @Test fun nearMissesOfExpectedWordsAreCorrected() {
+        val terms = listOf("Kehinde Wiley", "Nasher", "Jacob Jordaens")
+        fun fix(t: String) = TranscriptionPipeline.correctSpellings(t, terms)
+        // The emulator's actual output with Android's voice:
+        assertEquals("St. John the Baptist II, by Kehinde Wiley, is in the collection of the Nasher Museum of Art.",
+            fix("St. John the Baptist II, by Kehinde Wiley, is in the collection of the Nashier Museum of Art."))
+        assertEquals("by Kehinde Wiley, the artist", fix("by Kehinde Wily, the artist"))
+        assertEquals("the artist Jacob Jordaens.", fix("the artist Jacob Jordans."))
+        assertEquals("(Nasher)", fix("(Nashir)"))
+    }
+
+    @Test fun ordinaryWordsAreLeftAlone() {
+        val terms = listOf("Nasher", "Kehinde Wiley", "Ann")
+        fun fix(t: String) = TranscriptionPipeline.correctSpellings(t, terms)
+        assertEquals("Put it in the washer.", fix("Put it in the washer."))     // different first letter
+        assertEquals("The nastier one.", fix("The nastier one."))               // 2 letters off
+        assertEquals("And then and.", fix("And then and."))                     // term too short
+        assertEquals("Kevin Wilson came.", fix("Kevin Wilson came."))           // too different
+        assertEquals("", fix(""))
+    }
+
+    @Test fun pipelineAppliesCorrections() {
+        val texts = ArrayList<String>()
+        TranscriptionPipeline({ _, _ -> "the Nashier Museum" }, "Nasher") { t, _, _ -> texts.add(t) }
+            .process(Utterance(FloatArray(1), true, 0.0))
+        assertEquals(listOf("the Nasher Museum"), texts)
+    }
+
     @Test fun noPromptWithoutWordsOrHistory() {
         var seen: String? = "unset"
         TranscriptionPipeline({ _, prompt -> seen = prompt; null }, "") { _, _, _ -> }
