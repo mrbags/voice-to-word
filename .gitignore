@@ -23,3 +23,9 @@ words.txt
 
 # macOS folder settings
 .DS_Store
+
+# Android build files
+.gradle/
+.cxx/
+.kotlin/
+local.properties

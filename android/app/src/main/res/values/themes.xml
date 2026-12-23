@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base window theme; the screen itself is drawn with Jetpack Compose. -->
+    <style name="Theme.VoiceToWord" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
